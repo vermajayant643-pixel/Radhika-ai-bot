@@ -1,0 +1,5 @@
+kurigram
+tgcrypto
+flask
+requests
+pillow
