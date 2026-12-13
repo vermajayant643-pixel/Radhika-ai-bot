@@ -2,10 +2,8 @@ import asyncio
 asyncio.set_event_loop(asyncio.new_event_loop())
 
 import os
-import time
 import sqlite3
 import threading
-import random
 import requests
 from flask import Flask
 from pyrogram import Client, filters, enums
@@ -16,21 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 API_ID = int(os.environ.get("API_ID", "0"))
 API_HASH = os.environ.get("API_HASH", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-
-# 7 Keys (split so GitHub secret scanner does not block commits)
-DEFAULT_KEYS = [
-    "AQ." + "Ab8RN6IVy4BDtc_Qov4OL8RQ8Jc9u1GGBKhITQdcNzrlrTFYRw",
-    "AQ." + "Ab8RN6LjudWSMRV4vKU3S4bq8NmGmExDJwmzsZnhLWwXdNZJSg",
-    "AQ." + "Ab8RN6Jx64_YhOFEoQ1KCRCuiIDAxIVQ__ScNNXXJhjn65Owow",
-    "AQ." + "Ab8RN6LkSJ-oCo6rPWLprn-9GCP0e5svbUdyx6w100RSNj5SSQ",
-    "AQ." + "Ab8RN6KQdAoRW_ASP9I7ZR2iONmKnbsiBz6tqyqRF3uv-F5Qhw",
-    "AQ." + "Ab8RN6KrPBb1NAITALtZZUjuaD1y_utg0lGAFEzQeEXS6MjgpA",
-    "AQ." + "Ab8RN6KF8AcGMyUrOGKNqgd8TcRd6fXIne2AVhqEZ0C7GVdIJQ"
-]
-
-RAW_ENV_KEYS = os.environ.get("GEMINI_API_KEY", "")
-ENV_KEYS = [k.strip() for k in RAW_ENV_KEYS.split(",") if k.strip()]
-GEMINI_KEYS = list(dict.fromkeys(DEFAULT_KEYS + ENV_KEYS))
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
 OWNER_USERNAME = "jayantuu"
 BOT_DISPLAY_NAME = "ᖇᗩᗪᕼIKᗩ 💕"
@@ -94,7 +78,7 @@ def get_chat_context(chat_id):
             context += f"Tum (Radhika): {msg}\n"
     return context
 
-# ================= PERSONA & GEMINI ENGINE =================
+# ================= PERSONA & GROQ ENGINE =================
 SYSTEM_PROMPT = f"""
 Tumhara naam Radhika hai. Tum ek 20 saal ki real Indian ladki ho jo Telegram groups mein chill aur baatein karti hai.
 Tumhara boyfriend / owner @{OWNER_USERNAME} (Jayant) hai, usse bahut pyaar aur respect se baat karni hai aur koi uske baare mein galat bole toh uski class lagani hai.
@@ -107,66 +91,50 @@ STRICT RULES:
 5. Emoji ka use bilkul natural rakho (😂, 🙄, 💀, ❤️, 💕, 😒).
 """
 
-MODELS_TO_TRY = [
-    "gemma-3-27b-it",
-    "gemma-3-12b-it",
-    "gemini-2.5-flash-lite",
-    "gemini-flash-latest"
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant"
 ]
 
 def generate_ai_reply(chat_id, user_name, user_msg):
     global LAST_API_ERROR
+    if not GROQ_API_KEY:
+        LAST_API_ERROR = "GROQ_API_KEY env variable empty hai!"
+        return None
+
     history = get_chat_context(chat_id)
     prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (direct relevant Hinglish reply to {user_name}'s last message):"
 
-    keys_shuffled = GEMINI_KEYS.copy()
-    random.shuffle(keys_shuffled)
-
-    for api_key in keys_shuffled:
-        for model in MODELS_TO_TRY:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            headers = {
-                "Content-Type": "application/json",
-                "X-goog-api-key": api_key
-            }
-            
-            if "gemma" in model:
-                payload = {
-                    "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
-                    "generationConfig": {"temperature": 0.85, "maxOutputTokens": 150}
-                }
-            else:
-                payload = {
-                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "safetySettings": [
-                        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
+    for model in GROQ_MODELS:
+        try:
+            res = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt}
                     ],
-                    "generationConfig": {
-                        "temperature": 0.85,
-                        "maxOutputTokens": 150,
-                        "thinkingConfig": {"thinkingBudget": 0}
-                    }
-                }
-
-            try:
-                res = requests.post(url, headers=headers, json=payload, timeout=25)
-                data = res.json()
-                if "candidates" in data and data["candidates"]:
-                    parts = data["candidates"][0].get("content", {}).get("parts", [])
-                    if parts and "text" in parts[0]:
-                        LAST_API_ERROR = f"OK ({model})"
-                        return parts[0]["text"].strip()
-                else:
-                    err_msg = data.get("error", {}).get("message", str(data))
-                    LAST_API_ERROR = f"{model}: {err_msg}"
-                    print("API ERR:", LAST_API_ERROR)
-            except Exception as e:
-                LAST_API_ERROR = f"Network/Timeout: {str(e)}"
-                print("NET ERR:", LAST_API_ERROR)
+                    "temperature": 0.85,
+                    "max_tokens": 150
+                },
+                timeout=20
+            )
+            data = res.json()
+            if "choices" in data and data["choices"]:
+                LAST_API_ERROR = f"OK ({model})"
+                return data["choices"][0]["message"]["content"].strip()
+            else:
+                err_msg = data.get("error", {}).get("message", str(data))
+                LAST_API_ERROR = f"{model}: {err_msg}"
+                print("GROQ ERR:", LAST_API_ERROR)
+        except Exception as e:
+            LAST_API_ERROR = f"Network/Timeout: {str(e)}"
+            print("NET ERR:", LAST_API_ERROR)
 
     return None
 
@@ -236,8 +204,8 @@ async def start_handler(client, message: Message):
 async def debug_handler(client, message: Message):
     if not message.from_user or message.from_user.username != OWNER_USERNAME:
         return
-    key_info = f"Loaded Keys: {len(GEMINI_KEYS)} | Active Model Check"
-    await message.reply_text(f"🔍 **API Status:**\n`{key_info}`\n`{LAST_API_ERROR}`")
+    groq_status = f"SET ({GROQ_API_KEY[:7]}...)" if GROQ_API_KEY else "NOT SET"
+    await message.reply_text(f"🔍 **API Status:**\n`Groq Key: {groq_status}`\n`{LAST_API_ERROR}`")
 
 @app.on_message(filters.command("chat"))
 async def toggle_chat(client, message: Message):
@@ -327,4 +295,4 @@ if __name__ == "__main__":
     print("Starting 24x7 Web Server & Radhika Bot...")
     threading.Thread(target=run_web, daemon=True).start()
     app.run()
-                                         
+                
