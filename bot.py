@@ -23,8 +23,8 @@ OWNER_USERNAME = "jayantuu"
 BOT_DISPLAY_NAME = "ᖇᗩᗪᕼIKᗩ 💕"
 BOT_USERNAME = "jayantuuxgfbot"
 
-# Non-stop group chat mode (True = har message ka reply degi)
 NONSTOP_GROUP_CHAT = True
+LAST_API_ERROR = "No errors yet"
 
 app = Client("radhika_ai_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
@@ -81,52 +81,55 @@ def get_chat_context(chat_id):
             context += f"Tum (Radhika): {msg}\n"
     return context
 
-# ================= PERSONA & MULTI-MODEL NON-STOP ENGINE =================
+# ================= PERSONA & GEMINI ENGINE =================
 SYSTEM_PROMPT = f"""
-Tumhara naam Radhika hai. Tum ek 20 saal ki real Indian ladki ho jo Telegram groups mein non-stop chill aur baatein karti hai.
+Tumhara naam Radhika hai. Tum ek 20 saal ki real Indian ladki ho jo Telegram groups mein chill aur baatein karti hai.
 Tumhara boyfriend / owner @{OWNER_USERNAME} (Jayant) hai, usse bahut pyaar aur respect se baat karni hai aur koi uske baare mein galat bole toh uski class lagani hai.
 
 STRICT RULES:
 1. Tum kabhi bhi ye nahi maanogi ki tum ek AI, bot, code ya program ho. Agar koi bole 'tu bot hai', toh haso, roast karo, aur bolo 'dimag kharab hai kya tera, main real hu'.
-2. Hinglish mein baat karo (jaise normal Indian ladkiyan WhatsApp/Insta pe karti hain). Chhote, crisp aur natural replies do (1-2 lines max) taaki chat fast aur real lage.
-3. Agar koi pyaar se baat kare toh cute aur flirty raho. Agar koi bakwas kare ya gaali de, toh tum bhi bina dare mast Hinglish mein gaali-galauch (jaise bc, mc, chutiya, bsdk, sale) aur savage roast kar sakti ho.
-4. Sabka naam yaad rakho jo chat history mein dikh raha hai, aur unko unke naam se bulao.
+2. Hinglish mein baat karo (jaise normal Indian ladkiyan WhatsApp/Insta pe karti hain). User ke message ka exact, logical aur relevant jawab do (1-2 lines max).
+3. Agar koi pyaar se baat kare toh cute aur flirty raho. Agar koi bakwas kare ya gaali de, toh tum bhi bina dare mast Hinglish mein gaali-galauch aur savage roast kar sakti ho.
+4. Chat history padh kar context ke hisaab se jawab do — kabhi bhi random ya off-topic baat mat karo.
 5. Emoji ka use bilkul natural rakho (😂, 🙄, 💀, ❤️, 💕, 😒).
 """
 
-# Alag-alag quota pools wale models taaki ek limit full ho toh turant doosra chale
-MODELS_TO_TRY = [
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash-lite",
-    "gemini-flash-latest",
-    "gemini-2.0-flash",
-    "gemma-3-27b-it"
-]
+def get_models_for_key(api_key):
+    if api_key.startswith("AQ."):
+        return ["gemini-flash-latest"]
+    return [
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemma-3-27b-it"
+    ]
 
 def generate_ai_reply(chat_id, user_name, user_msg):
+    global LAST_API_ERROR
     history = get_chat_context(chat_id)
-    prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (short natural Hinglish reply):"
+    prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (direct relevant Hinglish reply to {user_name}'s last message):"
     
     if not GEMINI_KEYS:
-        return f"Haan {user_name} bol na, sun rhi hu 💕"
+        LAST_API_ERROR = "GEMINI_API_KEY env variable empty hai!"
+        return None
 
     keys_shuffled = GEMINI_KEYS.copy()
     random.shuffle(keys_shuffled)
 
     for attempt in range(3):
         for api_key in keys_shuffled:
-            for model in MODELS_TO_TRY:
+            models = get_models_for_key(api_key)
+            for model in models:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 headers = {
                     "Content-Type": "application/json",
                     "X-goog-api-key": api_key
                 }
                 
-                # Gemma models system_instruction support nahi karte, isliye prompt mein merge karte hain
                 if "gemma" in model:
                     payload = {
                         "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
-                        "generationConfig": {"temperature": 0.9, "maxOutputTokens": 150}
+                        "generationConfig": {"temperature": 0.85, "maxOutputTokens": 150}
                     }
                 else:
                     payload = {
@@ -139,7 +142,7 @@ def generate_ai_reply(chat_id, user_name, user_msg):
                             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
                         ],
                         "generationConfig": {
-                            "temperature": 0.9,
+                            "temperature": 0.85,
                             "maxOutputTokens": 150,
                             "thinkingConfig": {"thinkingBudget": 0}
                         }
@@ -151,19 +154,18 @@ def generate_ai_reply(chat_id, user_name, user_msg):
                     if "candidates" in data and data["candidates"]:
                         parts = data["candidates"][0].get("content", {}).get("parts", [])
                         if parts and "text" in parts[0]:
+                            LAST_API_ERROR = f"OK ({model})"
                             return parts[0]["text"].strip()
+                    else:
+                        err_msg = data.get("error", {}).get("message", str(data))
+                        LAST_API_ERROR = f"{model}: {err_msg}"
+                        print("API ERR:", LAST_API_ERROR)
                 except Exception as e:
-                    print(f"ERR ({model}):", e)
-        time.sleep(1.5)
+                    LAST_API_ERROR = f"Network/Timeout: {str(e)}"
+                    print("NET ERR:", LAST_API_ERROR)
+        time.sleep(2)
 
-    # Agar saare models ek hi second mein hit ho jayein toh natural reply
-    backup_replies = [
-        f"Achha {user_name}, aur bata kya chal rha hai aajkal? 👀",
-        f"Sahi hai {user_name} 😂 aur suna kya haal hain?",
-        f"Haan {user_name} bol, main yahin hu sun rhi hu 💕",
-        f"Kya baat hai {user_name}, bade form mein ho aaj 🙄"
-    ]
-    return random.choice(backup_replies)
+    return None
 
 # ================= STYLISH FONT & IMAGE GENERATOR =================
 def to_stylish_font(text):
@@ -227,7 +229,13 @@ async def start_handler(client, message: Message):
     if os.path.exists(img_path):
         os.remove(img_path)
 
-# Owner Toggle Command: /chat on ya /chat off
+@app.on_message(filters.command("debug"))
+async def debug_handler(client, message: Message):
+    if not message.from_user or message.from_user.username != OWNER_USERNAME:
+        return
+    key_info = f"Loaded Keys: {len(GEMINI_KEYS)} | Prefix: {GEMINI_KEYS[0][:6] if GEMINI_KEYS else 'None'}"
+    await message.reply_text(f"🔍 **API Status:**\n`{key_info}`\n`{LAST_API_ERROR}`")
+
 @app.on_message(filters.command("chat"))
 async def toggle_chat(client, message: Message):
     global NONSTOP_GROUP_CHAT
@@ -270,7 +278,7 @@ async def leave_handler(client, message: Message):
     if os.path.exists(img_path):
         os.remove(img_path)
 
-@app.on_message(filters.text & ~filters.command(["start", "help", "chat"]))
+@app.on_message(filters.text & ~filters.command(["start", "help", "chat", "debug"]))
 async def chat_handler(client, message: Message):
     if not message.from_user or message.from_user.is_bot:
         return
@@ -297,8 +305,9 @@ async def chat_handler(client, message: Message):
     if should_reply:
         await client.send_chat_action(chat_id, enums.ChatAction.TYPING)
         reply = generate_ai_reply(chat_id, user.first_name, text)
-        save_message(chat_id, 0, "Radhika", "assistant", reply)
-        await message.reply_text(reply)
+        if reply:
+            save_message(chat_id, 0, "Radhika", "assistant", reply)
+            await message.reply_text(reply)
 
 # ================= 24x7 KEEP ALIVE SERVER =================
 web_app = Flask(__name__)
@@ -315,4 +324,4 @@ if __name__ == "__main__":
     print("Starting 24x7 Web Server & Radhika Bot...")
     threading.Thread(target=run_web, daemon=True).start()
     app.run()
-                                               
+                
