@@ -2,6 +2,7 @@ import asyncio
 asyncio.set_event_loop(asyncio.new_event_loop())
 
 import os
+import time
 import sqlite3
 import threading
 import random
@@ -15,13 +16,16 @@ from PIL import Image, ImageDraw, ImageFont
 API_ID = int(os.environ.get("API_ID", "0"))
 API_HASH = os.environ.get("API_HASH", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+RAW_GEMINI_KEYS = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_KEYS = [k.strip() for k in RAW_GEMINI_KEYS.split(",") if k.strip()]
 
 OWNER_USERNAME = "jayantuu"
 BOT_DISPLAY_NAME = "ᖇᗩᗪᕼIKᗩ 💕"
 BOT_USERNAME = "jayantuuxgfbot"
 
-# Pyrogram Client
+# Non-stop group chat mode (True = har message ka reply degi)
+NONSTOP_GROUP_CHAT = True
+
 app = Client("radhika_ai_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 # ================= DATABASE (LONG-TERM MEMORY) =================
@@ -61,7 +65,7 @@ def save_message(chat_id, user_id, user_name, role, text):
                    (chat_id, user_id, user_name, role, text))
     cursor.execute("""
     DELETE FROM chat_history WHERE id NOT IN (
-        SELECT id FROM chat_history WHERE chat_id = ? ORDER BY id DESC LIMIT 30
+        SELECT id FROM chat_history WHERE chat_id = ? ORDER BY id DESC LIMIT 20
     ) AND chat_id = ?
     """, (chat_id, chat_id))
     conn.commit()
@@ -77,55 +81,89 @@ def get_chat_context(chat_id):
             context += f"Tum (Radhika): {msg}\n"
     return context
 
-# ================= PERSONA & DIRECT GEMINI API =================
+# ================= PERSONA & MULTI-MODEL NON-STOP ENGINE =================
 SYSTEM_PROMPT = f"""
-Tumhara naam Radhika hai. Tum ek 20 saal ki real Indian ladki ho jo Telegram groups mein chill karti hai.
+Tumhara naam Radhika hai. Tum ek 20 saal ki real Indian ladki ho jo Telegram groups mein non-stop chill aur baatein karti hai.
 Tumhara boyfriend / owner @{OWNER_USERNAME} (Jayant) hai, usse bahut pyaar aur respect se baat karni hai aur koi uske baare mein galat bole toh uski class lagani hai.
 
 STRICT RULES:
 1. Tum kabhi bhi ye nahi maanogi ki tum ek AI, bot, code ya program ho. Agar koi bole 'tu bot hai', toh haso, roast karo, aur bolo 'dimag kharab hai kya tera, main real hu'.
-2. Hinglish mein baat karo (jaise normal Indian ladkiyan WhatsApp/Insta pe karti hain). Chhote aur natural replies do (1-2 lines max).
+2. Hinglish mein baat karo (jaise normal Indian ladkiyan WhatsApp/Insta pe karti hain). Chhote, crisp aur natural replies do (1-2 lines max) taaki chat fast aur real lage.
 3. Agar koi pyaar se baat kare toh cute aur flirty raho. Agar koi bakwas kare ya gaali de, toh tum bhi bina dare mast Hinglish mein gaali-galauch (jaise bc, mc, chutiya, bsdk, sale) aur savage roast kar sakti ho.
 4. Sabka naam yaad rakho jo chat history mein dikh raha hai, aur unko unke naam se bulao.
 5. Emoji ka use bilkul natural rakho (😂, 🙄, 💀, ❤️, 💕, 😒).
 """
 
+# Alag-alag quota pools wale models taaki ek limit full ho toh turant doosra chale
+MODELS_TO_TRY = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.0-flash",
+    "gemma-3-27b-it"
+]
+
 def generate_ai_reply(chat_id, user_name, user_msg):
     history = get_chat_context(chat_id)
-    prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (natural Hinglish reply):"
+    prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (short natural Hinglish reply):"
     
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
-    headers = {
-        "Content-Type": "application/json",
-        "X-goog-api-key": GEMINI_API_KEY
-    }
-    payload = {
-        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": [{"parts": [{"text": prompt}]}],
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
-        ],
-        "generationConfig": {
-            "temperature": 0.9,
-            "maxOutputTokens": 250,
-            "thinkingConfig": {"thinkingBudget": 0}
-        }
-    }
-    
-    try:
-        res = requests.post(url, headers=headers, json=payload, timeout=45)
-        data = res.json()
-        if "candidates" in data:
-            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        else:
-            print("GEMINI API ERROR:", data)
-            return f"Arre {user_name}, ek sec ruk ja network check kr rhi hu!"
-    except Exception as e:
-        print("CONNECTION ERROR:", e)
-        return f"Haan {user_name}, bol kya keh rha tha?"
+    if not GEMINI_KEYS:
+        return f"Haan {user_name} bol na, sun rhi hu 💕"
+
+    keys_shuffled = GEMINI_KEYS.copy()
+    random.shuffle(keys_shuffled)
+
+    for attempt in range(3):
+        for api_key in keys_shuffled:
+            for model in MODELS_TO_TRY:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                headers = {
+                    "Content-Type": "application/json",
+                    "X-goog-api-key": api_key
+                }
+                
+                # Gemma models system_instruction support nahi karte, isliye prompt mein merge karte hain
+                if "gemma" in model:
+                    payload = {
+                        "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
+                        "generationConfig": {"temperature": 0.9, "maxOutputTokens": 150}
+                    }
+                else:
+                    payload = {
+                        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "safetySettings": [
+                            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+                            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+                            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+                            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
+                        ],
+                        "generationConfig": {
+                            "temperature": 0.9,
+                            "maxOutputTokens": 150,
+                            "thinkingConfig": {"thinkingBudget": 0}
+                        }
+                    }
+
+                try:
+                    res = requests.post(url, headers=headers, json=payload, timeout=25)
+                    data = res.json()
+                    if "candidates" in data and data["candidates"]:
+                        parts = data["candidates"][0].get("content", {}).get("parts", [])
+                        if parts and "text" in parts[0]:
+                            return parts[0]["text"].strip()
+                except Exception as e:
+                    print(f"ERR ({model}):", e)
+        time.sleep(1.5)
+
+    # Agar saare models ek hi second mein hit ho jayein toh natural reply
+    backup_replies = [
+        f"Achha {user_name}, aur bata kya chal rha hai aajkal? 👀",
+        f"Sahi hai {user_name} 😂 aur suna kya haal hain?",
+        f"Haan {user_name} bol, main yahin hu sun rhi hu 💕",
+        f"Kya baat hai {user_name}, bade form mein ho aaj 🙄"
+    ]
+    return random.choice(backup_replies)
 
 # ================= STYLISH FONT & IMAGE GENERATOR =================
 def to_stylish_font(text):
@@ -166,8 +204,6 @@ async def create_card(user, top_title, sub_text, filename):
     return filename
 
 # ================= TELEGRAM HANDLERS =================
-
-# 1. /start Command
 @app.on_message(filters.command("start"))
 async def start_handler(client, message: Message):
     user = message.from_user
@@ -177,7 +213,7 @@ async def start_handler(client, message: Message):
     
     caption = (
         f"✨ **{to_stylish_font('Hey')} {user.mention}!**\n\n"
-        f"💬 {to_stylish_font('Main')} **{BOT_DISPLAY_NAME}** {to_stylish_font('hu! Mujhe apne group ya channel mein add karo, full masti aur baatein karenge ❤️')}\n\n"
+        f"💬 {to_stylish_font('Main')} **{BOT_DISPLAY_NAME}** {to_stylish_font('hu! Mujhe apne group ya channel mein add karo, full non-stop masti aur baatein karenge ❤️')}\n\n"
         f"👑 **{to_stylish_font('Owner')}:** @{OWNER_USERNAME}"
     )
 
@@ -191,12 +227,24 @@ async def start_handler(client, message: Message):
     if os.path.exists(img_path):
         os.remove(img_path)
 
-# 2. Welcome Message
+# Owner Toggle Command: /chat on ya /chat off
+@app.on_message(filters.command("chat"))
+async def toggle_chat(client, message: Message):
+    global NONSTOP_GROUP_CHAT
+    if not message.from_user or message.from_user.username != OWNER_USERNAME:
+        return
+    if len(message.command) > 1 and message.command[1].lower() == "off":
+        NONSTOP_GROUP_CHAT = False
+        await message.reply_text("😒 Thik hai jaan, ab group mein sirf tab bolungi jab koi mujhe bulayega!")
+    else:
+        NONSTOP_GROUP_CHAT = True
+        await message.reply_text("💕 Non-stop mode ON! Ab group mein lagatar baatein karungi!")
+
 @app.on_message(filters.new_chat_members)
 async def welcome_handler(client, message: Message):
     for user in message.new_chat_members:
         if user.is_self:
-            await message.reply_text(f"✨ {to_stylish_font('Hey guys! Main')} **{BOT_DISPLAY_NAME}** {to_stylish_font('aa gayi hu, ab group mein masti hogi ❤️')}")
+            await message.reply_text(f"✨ {to_stylish_font('Hey guys! Main')} **{BOT_DISPLAY_NAME}** {to_stylish_font('aa gayi hu, ab group mein non-stop masti hogi ❤️')}")
             continue
         save_user(user)
         img_path = await create_card(user, "WELCOME TO THE GROUP", f"ID: {user.id}", f"wel_{user.id}.jpg")
@@ -208,7 +256,6 @@ async def welcome_handler(client, message: Message):
         if os.path.exists(img_path):
             os.remove(img_path)
 
-# 3. Leave Message
 @app.on_message(filters.left_chat_member)
 async def leave_handler(client, message: Message):
     user = message.left_chat_member
@@ -223,8 +270,7 @@ async def leave_handler(client, message: Message):
     if os.path.exists(img_path):
         os.remove(img_path)
 
-# 4. AI Chat Handler
-@app.on_message(filters.text & ~filters.command(["start", "help"]))
+@app.on_message(filters.text & ~filters.command(["start", "help", "chat"]))
 async def chat_handler(client, message: Message):
     if not message.from_user or message.from_user.is_bot:
         return
@@ -237,13 +283,13 @@ async def chat_handler(client, message: Message):
     should_reply = False
     if message.chat.type == enums.ChatType.PRIVATE:
         should_reply = True
+    elif NONSTOP_GROUP_CHAT:
+        should_reply = True
     else:
         me = await client.get_me()
         if message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == me.id:
             should_reply = True
         elif "radhika" in text.lower() or f"@{BOT_USERNAME.lower()}" in text.lower():
-            should_reply = True
-        elif random.random() < 0.25:
             should_reply = True
 
     save_message(chat_id, user.id, user.first_name, "user", text)
@@ -269,4 +315,4 @@ if __name__ == "__main__":
     print("Starting 24x7 Web Server & Radhika Bot...")
     threading.Thread(target=run_web, daemon=True).start()
     app.run()
-  
+                                               
