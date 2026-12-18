@@ -92,25 +92,45 @@ STRICT RULES:
 5. Emoji ka use bilkul natural rakho (😂, 🙄, 💀, ❤️, 💕, 😒).
 """
 
-GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama3-70b-8192",
-    "llama3-8b-8192",
-    "mixtral-8x7b-32768",
-    "gemma2-9b-it",
-]
+ACTIVE_GROQ_MODELS = []
 
+def fetch_live_groq_models():
+    global ACTIVE_GROQ_MODELS, LAST_API_ERROR
+    try:
+        res = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=15
+        )
+        data = res.json()
+        if "data" in data:
+            skip = ("whisper", "tts", "guard", "embed", "playai")
+            models = [m["id"] for m in data["data"] if not any(s in m["id"].lower() for s in skip)]
+            models.sort(key=lambda x: (0 if "llama" in x.lower() else 1 if "qwen" in x.lower() else 2))
+            ACTIVE_GROQ_MODELS = models
+            return models
+        else:
+            LAST_API_ERROR = f"Model list error: {str(data)[:120]}"
+    except Exception as e:
+        LAST_API_ERROR = f"Model fetch net err: {str(e)[:100]}"
+    return []
 
 def generate_ai_reply(chat_id, user_name, user_msg):
-    global LAST_API_ERROR
+    global LAST_API_ERROR, ACTIVE_GROQ_MODELS
     if not GROQ_API_KEY:
-        LAST_API_ERROR = "GROQ_API_KEY env variable empty hai!"
+        LAST_API_ERROR = "GROQ_API_KEY empty hai!"
+        return None
+
+    if not ACTIVE_GROQ_MODELS:
+        fetch_live_groq_models()
+
+    if not ACTIVE_GROQ_MODELS:
         return None
 
     history = get_chat_context(chat_id)
     prompt = f"Chat History:\n{history}\nUser ({user_name}): {user_msg}\nRadhika (direct relevant Hinglish reply to {user_name}'s last message):"
 
-    for model in GROQ_MODELS:
+    for model in ACTIVE_GROQ_MODELS[:5]:
         try:
             res = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -135,13 +155,14 @@ def generate_ai_reply(chat_id, user_name, user_msg):
                 return data["choices"][0]["message"]["content"].strip()
             else:
                 err_msg = data.get("error", {}).get("message", str(data))
-                LAST_API_ERROR = f"{model}: {err_msg}"
-                print("GROQ ERR:", LAST_API_ERROR)
+                LAST_API_ERROR = f"{model}: {err_msg[:100]}"
         except Exception as e:
-            LAST_API_ERROR = f"Network/Timeout: {str(e)}"
-            print("NET ERR:", LAST_API_ERROR)
+            LAST_API_ERROR = f"Net Err ({model}): {str(e)[:80]}"
 
     return None
+    
+
+
 
 # ================= STYLISH FONT & IMAGE GENERATOR =================
 def to_stylish_font(text):
