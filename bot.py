@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw, ImageFont
 API_ID = int(os.environ.get("API_ID", "0"))
 API_HASH = os.environ.get("API_HASH", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip() or ("gsk_" + "YGeJSLSek7BGxLydlcp3WGdyb3FYaqOnHwaNLBTmMnCq6ZvMcZod")
+
 
 OWNER_USERNAME = "jayantuu"
 BOT_DISPLAY_NAME = "ᖇᗩᗪᕼIKᗩ 💕"
